@@ -15,7 +15,3 @@ class RepositoryError(DepGraphError):
 
 class PackageNotFoundError(RepositoryError):
     """Пакет или его версия отсутствует в индексе репозитория."""
-
-
-class NotSupportedError(DepGraphError):
-    """Запрошенный режим работы пока не реализован."""

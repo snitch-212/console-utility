@@ -11,10 +11,12 @@ import re
 import urllib.error
 import zlib
 from dataclasses import dataclass
+from functools import cmp_to_key
 from typing import Optional
 from urllib.request import Request, urlopen
 
 from depgraph.errors import PackageNotFoundError, RepositoryError
+from depgraph.versions import compare_versions, version_matches
 
 REQUEST_TIMEOUT = 60
 USER_AGENT = "depgraph/0.2"
@@ -166,8 +168,55 @@ def get_direct_dependencies(url, name, version):
 
     Индекс Packages (обычный, .gz или .xz) загружается по url.
     """
-    data = decompress(download(url), url)
-    text = data.decode("utf-8", errors="replace")
+    text = read_index(url)
     entries = find_entries(text, name)
     fields = select_version(entries, name, version)
     return parse_dependencies(join_dependency_fields(fields))
+
+def read_index(url):
+    """Загрузить и декодировать индекс Packages."""
+    data = decompress(download(url), url)
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
+class AptRepository:
+    """Индекс пакетов, загружаемый один раз для всего обхода BFS."""
+
+    def __init__(self, url):
+        """Сгруппировать записи индекса по имени и версии."""
+        self.packages = {}
+        for block in BLOCK_SEPARATOR.split(read_index(url)):
+            fields = parse_block(block)
+            name = fields.get("Package")
+            version = fields.get("Version")
+            if name and version:
+                versions = self.packages.setdefault(name, {})
+                versions.setdefault(version, fields)
+
+    def check_root(self, root):
+        """Проверить наличие точной версии корневого пакета."""
+        name, version = root
+        entries = self.packages.get(name, {})
+        select_version(entries.values(), name, version)
+
+    def resolve(self, relation):
+        """Выбрать наибольшую версию, подходящую под требование."""
+        versions = self.packages.get(relation.name, {})
+        candidates = (
+            version for version in versions
+            if version_matches(version, relation.operator, relation.version)
+        )
+        version = max(
+            candidates, key=cmp_to_key(compare_versions), default=None
+        )
+        return relation.name, version
+
+    def neighbors(self, node):
+        """Вернуть вершины для всех альтернатив прямых зависимостей."""
+        name, version = node
+        if version is None:
+            return
+        fields = self.packages[name][version]
+        for dependency in parse_dependencies(join_dependency_fields(fields)):
+            for relation in dependency.alternatives:
+                yield self.resolve(relation)

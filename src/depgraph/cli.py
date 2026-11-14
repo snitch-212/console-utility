@@ -1,37 +1,48 @@
-"""Точка входа командной строки (этап 2: прямые зависимости пакета)."""
+"""Точка входа командной строки и вывод графа зависимостей."""
 
 import sys
 
-from depgraph.apt import get_direct_dependencies
+from depgraph.apt import AptRepository
 from depgraph.config import MODE_TEST, parse_config
-from depgraph.errors import DepGraphError, NotSupportedError
+from depgraph.errors import DepGraphError
+from depgraph.graph import build_graph
+from depgraph.test_repo import load_test_repo
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 
 
-def print_dependencies(config, dependencies):
-    """Вывести прямые зависимости пакета, по одной на строку."""
-    title = f"Прямые зависимости {config.package} {config.package_version}"
-    if not dependencies:
-        print(f"{title}: нет")
-        return
-    print(f"{title} ({len(dependencies)}):")
-    for dependency in dependencies:
-        print(f"  {dependency}")
+def print_graph(root, get_neighbors, label, max_depth):
+    """Показать уровни BFS и рёбра графа в списке смежности."""
+    graph, depths = build_graph(root, get_neighbors, max_depth)
+    print(f"Граф зависимостей {label(root)} (глубина до {max_depth})")
+    for node, neighbors in graph.items():
+        name = label(node)
+        if neighbors:
+            targets = ", ".join(label(neighbor) for neighbor in neighbors)
+        elif depths[node] == max_depth:
+            targets = "(предел глубины)"
+        else:
+            targets = "—"
+        print(f"  [{depths[node]}] {name} -> {targets}")
+
+
+def apt_label(node):
+    """Отобразить имя с версией или отметкой о недоступной записи."""
+    name, version = node
+    return f"{name} ({version or 'нет подходящей записи в индексе'})"
 
 
 def run(config):
-    """Выполнить этап 2: получить и вывести прямые зависимости."""
+    """Открыть выбранный репозиторий и выполнить BFS."""
     if config.repo_mode == MODE_TEST:
-        raise NotSupportedError(
-            "режим test будет реализован на этапе 3, "
-            "пока используйте --repo-mode remote"
-        )
-    dependencies = get_direct_dependencies(
-        config.repo, config.package, config.package_version
-    )
-    print_dependencies(config, dependencies)
+        graph = load_test_repo(config.repo, config.package)
+        print_graph(config.package, graph.__getitem__, str, config.max_depth)
+        return
+    repository = AptRepository(config.repo)
+    root = (config.package, config.package_version)
+    repository.check_root(root)
+    print_graph(root, repository.neighbors, apt_label, config.max_depth)
 
 
 def main(argv=None):

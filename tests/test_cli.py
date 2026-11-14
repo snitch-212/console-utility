@@ -1,13 +1,16 @@
-"""Тесты командной строки: вывод зависимостей и обработка ошибок."""
+"""Проверка графа и ошибок через точку входа командной строки."""
 
 import contextlib
 import io
 import pathlib
+import tempfile
 import unittest
 
 from depgraph.cli import EXIT_ERROR, EXIT_OK, main
 
-INDEX_URL = (pathlib.Path(__file__).parent / "data" / "Packages").as_uri()
+DATA = pathlib.Path(__file__).parent / "data"
+INDEX_URL = (DATA / "Packages").as_uri()
+GRAPH_PATH = str(DATA / "graph.json")
 
 
 def run_main(argv):
@@ -18,46 +21,39 @@ def run_main(argv):
     return code, out.getvalue(), err.getvalue()
 
 
-def remote_args(package, version):
-    """Собрать аргументы для запроса к тестовому индексу."""
-    return ["-p", package, "-r", INDEX_URL, "-V", version]
+def remote_args(package, version, url=INDEX_URL):
+    """Собрать аргументы для запроса к учебному индексу."""
+    return ["-p", package, "-r", url, "-V", version]
+
+
+def graph_args(package, depth, path=GRAPH_PATH):
+    """Собрать аргументы для тестового графа."""
+    return ["-m", "test", "-p", package, "-r", path, "-d", str(depth)]
 
 
 class CliTest(unittest.TestCase):
-    """Проверка поведения main на этапе 2."""
+    """Проверка поведения main на этапе 3."""
 
-    def test_prints_direct_dependencies(self):
-        """Выводится заголовок со счётчиком и список зависимостей."""
+    def test_default_depth(self):
+        """Глубина по умолчанию показывает только прямые рёбра."""
         code, out, err = run_main(remote_args("bash", "5.1-6ubuntu1"))
-        self.assertEqual(code, EXIT_OK)
-        self.assertEqual(err, "")
-        self.assertEqual(
-            out.splitlines(),
-            [
-                "Прямые зависимости bash 5.1-6ubuntu1 (4):",
-                "  libc6 (>= 2.34)",
-                "  libtinfo6 (>= 6)",
-                "  base-files (>= 2.1.0)",
-                "  debianutils (>= 2.15)",
-            ],
-        )
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertIn("глубина до 1", out)
+        self.assertIn("[0] bash (5.1-6ubuntu1) -> libc6", out)
+        self.assertIn("[1] libc6", out)
+        self.assertNotIn("[2]", out)
 
     def test_package_without_dependencies(self):
-        """Для пакета без зависимостей выводится «нет»."""
+        """Для пакета без зависимостей выводится одна вершина."""
         code, out, _ = run_main(remote_args("demo-lib", "1.0-1"))
         self.assertEqual(code, EXIT_OK)
-        self.assertEqual(out, "Прямые зависимости demo-lib 1.0-1: нет\n")
-
-    def test_parameters_are_not_printed(self):
-        """Вывод параметров был только на этапе 1."""
-        _, out, _ = run_main(remote_args("demo-lib", "1.0-1"))
+        self.assertEqual(out.splitlines()[1:], ["  [0] demo-lib (1.0-1) -> —"])
         self.assertNotIn("max-depth", out)
 
     def test_unknown_version_is_error(self):
-        """Неизвестная версия: сообщение в stderr и код ошибки."""
+        """При неизвестной версии выводятся доступные версии."""
         code, out, err = run_main(remote_args("bash", "9.9"))
-        self.assertEqual(code, EXIT_ERROR)
-        self.assertEqual(out, "")
+        self.assertEqual((code, out), (EXIT_ERROR, ""))
         self.assertIn("доступные версии", err)
 
     def test_invalid_parameter_is_error(self):
@@ -66,9 +62,61 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, EXIT_ERROR)
         self.assertTrue(err.startswith("Ошибка:"))
 
-    def test_test_mode_not_supported_yet(self):
-        """Режим test пока сообщает, что появится на этапе 3."""
-        path = str(pathlib.Path(__file__).parent / "data" / "Packages")
-        code, _, err = run_main(["-m", "test", "-p", "A", "-r", path])
+    def test_graph_uses_breadth_first_order_and_stops_at_limit(self):
+        """Общая зависимость D появляется один раз на уровне 2."""
+        code, out, err = run_main(graph_args("A", 2))
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertEqual(out.splitlines()[1:], [
+            "  [0] A -> B, C",
+            "  [1] B -> D",
+            "  [1] C -> D",
+            "  [2] D -> (предел глубины)",
+        ])
+
+    def test_cycle_and_leaf(self):
+        """Обратное ребро видно, повторного обхода A нет."""
+        code, out, err = run_main(graph_args("A", 9))
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertIn("[2] D -> A, E", out)
+        self.assertIn("[3] E -> —", out)
+        self.assertEqual(out.count("] A ->"), 1)
+
+    def test_missing_graph_root(self):
+        """Отсутствующая стартовая вершина вызывает ошибку."""
+        code, _, err = run_main(graph_args("Z", 1))
         self.assertEqual(code, EXIT_ERROR)
-        self.assertIn("этапе 3", err)
+        self.assertIn("не найдена", err)
+
+    def test_invalid_graph(self):
+        """Файл с неизвестной зависимостью отклоняется."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder, "bad.json")
+            path.write_text('{"A": ["B"]}', encoding="utf-8")
+            code, _, err = run_main(graph_args("A", 1, str(path)))
+        self.assertEqual(code, EXIT_ERROR)
+        self.assertIn("зависимость 'B'", err)
+
+    def test_remote_graph_resolves_versions_and_alternatives(self):
+        """BFS использует версии из индекса, включая условия Debian."""
+        index = (
+            "Package: start\nVersion: 1\n"
+            "Depends: leaf (<< 2) | absent, bridge\n\n"
+            "Package: leaf\nVersion: 2\n\n"
+            "Package: leaf\nVersion: 1.2\n\n"
+            "Package: leaf\nVersion: 1.10\n\n"
+            "Package: bridge\nVersion: 1\n"
+            "Depends: start (= 1), leaf (>= 2)\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder, "Packages")
+            path.write_text(index, encoding="utf-8")
+            args = remote_args("start", "1", path.as_uri())
+            code, out, err = run_main(args + ["-d", "2"])
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertIn("leaf (1.10), absent (нет подходящей записи", out)
+        self.assertIn("[1] bridge (1) -> start (1), leaf (2)", out)
+        self.assertIn("[2] leaf (2)", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
