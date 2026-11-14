@@ -5,7 +5,7 @@ import sys
 from depgraph.apt import AptRepository
 from depgraph.config import MODE_TEST, parse_config
 from depgraph.errors import DepGraphError
-from depgraph.graph import build_graph
+from depgraph.graph import build_graph, reverse_edges
 from depgraph.test_repo import load_test_repo
 
 EXIT_OK = 0
@@ -33,16 +33,42 @@ def apt_label(node):
     return f"{name} ({version or 'нет подходящей записи в индексе'})"
 
 
+def print_reverse_dependencies(root, nodes, get_neighbors, label, max_depth):
+    """Вывести обратные зависимости по расстоянию от корневого пакета."""
+    incoming = reverse_edges(nodes, get_neighbors)
+    _, depths = build_graph(root, incoming.__getitem__, max_depth)
+    title = f"Обратные зависимости {label(root)} (глубина до {max_depth})"
+    del depths[root]
+    if not depths:
+        print(f"{title}: нет")
+        return
+    print(title)
+    for node, depth in depths.items():
+        print(f"  [{depth}] {label(node)}")
+
+
+def show_dependencies(config, root, nodes, get_neighbors, label):
+    """Выбрать формат вывода зависимостей."""
+    if config.reverse:
+        print_reverse_dependencies(
+            root, nodes, get_neighbors, label, config.max_depth
+        )
+    else:
+        print_graph(root, get_neighbors, label, config.max_depth)
+
+
 def run(config):
     """Открыть выбранный репозиторий и выполнить BFS."""
     if config.repo_mode == MODE_TEST:
         graph = load_test_repo(config.repo, config.package)
-        print_graph(config.package, graph.__getitem__, str, config.max_depth)
+        show_dependencies(config, config.package, graph, graph.__getitem__, str)
         return
     repository = AptRepository(config.repo)
     root = (config.package, config.package_version)
     repository.check_root(root)
-    print_graph(root, repository.neighbors, apt_label, config.max_depth)
+    show_dependencies(
+        config, root, repository.iter_nodes(), repository.neighbors, apt_label
+    )
 
 
 def main(argv=None):

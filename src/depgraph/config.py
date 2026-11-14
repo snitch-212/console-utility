@@ -52,6 +52,7 @@ class Config:
     repo_mode: str
     package_version: Optional[str]
     max_depth: int
+    reverse: bool = False
 
     def as_pairs(self):
         """Вернуть параметры списком пар (ключ, значение)."""
@@ -91,6 +92,10 @@ def build_parser():
     parser.add_argument(
         "-d", "--max-depth",
         help="максимальная глубина анализа, целое >= 1 (по умолчанию 1)",
+    )
+    parser.add_argument(
+        "--reverse", action="store_true",
+        help="показать пакеты, которые зависят от выбранного",
     )
     return parser
 
@@ -195,4 +200,5 @@ def parse_config(argv=None):
         repo_mode=mode,
         package_version=validate_version(args.package_version, mode),
         max_depth=validate_depth(args.max_depth),
+        reverse=args.reverse,
     )

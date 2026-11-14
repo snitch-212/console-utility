@@ -32,7 +32,7 @@ def graph_args(package, depth, path=GRAPH_PATH):
 
 
 class CliTest(unittest.TestCase):
-    """Проверка поведения main на этапе 3."""
+    """Проверка прямых и обратных зависимостей через main."""
 
     def test_default_depth(self):
         """Глубина по умолчанию показывает только прямые рёбра."""
@@ -116,6 +116,48 @@ class CliTest(unittest.TestCase):
         self.assertIn("leaf (1.10), absent (нет подходящей записи", out)
         self.assertIn("[1] bridge (1) -> start (1), leaf (2)", out)
         self.assertIn("[2] leaf (2)", out)
+
+
+    def test_reverse_depth(self):
+        """По обратным рёбрам сначала находятся B и C, затем A."""
+        for limit, expected in (
+            (1, ["  [1] B", "  [1] C"]),
+            (2, ["  [1] B", "  [1] C", "  [2] A"]),
+        ):
+            with self.subTest(limit=limit):
+                code, out, err = run_main(
+                    graph_args("D", limit) + ["--reverse"]
+                )
+                self.assertEqual((code, err), (EXIT_OK, ""))
+                self.assertEqual(out.splitlines()[1:], expected)
+
+    def test_reverse_cycle_and_isolated_root(self):
+        """Цикл не дублирует пакеты, для изолированного пакета ответ пуст."""
+        code, out, err = run_main(graph_args("A", 9) + ["--reverse"])
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertEqual(
+            out.splitlines()[1:], ["  [1] D", "  [2] B", "  [2] C"]
+        )
+
+        code, out, err = run_main(graph_args("F", 9) + ["--reverse"])
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertEqual(out, "Обратные зависимости F (глубина до 9): нет\n")
+
+    def test_reverse_apt_uses_resolved_versions(self):
+        """Обратные зависимости относятся к версии из прямого графа."""
+        code, out, err = run_main(
+            remote_args("bash", "5.1-6ubuntu1.1") + ["--reverse"]
+        )
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertEqual(
+            out.splitlines()[1:], ["  [1] bash-completion (1:2.11-5ubuntu1)"]
+        )
+
+        code, out, err = run_main(
+            remote_args("bash", "5.1-6ubuntu1") + ["--reverse"]
+        )
+        self.assertEqual((code, err), (EXIT_OK, ""))
+        self.assertTrue(out.endswith(": нет\n"))
 
 
 if __name__ == "__main__":

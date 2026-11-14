@@ -193,6 +193,12 @@ class AptRepository:
                 versions = self.packages.setdefault(name, {})
                 versions.setdefault(version, fields)
 
+    def iter_nodes(self):
+        """Перечислить пары (имя пакета, версия) из загруженного индекса."""
+        for name, versions in self.packages.items():
+            for version in versions:
+                yield name, version
+
     def check_root(self, root):
         """Проверить наличие точной версии корневого пакета."""
         name, version = root
