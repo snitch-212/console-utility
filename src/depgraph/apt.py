@@ -167,7 +167,7 @@ def get_direct_dependencies(url, name, version):
     Индекс Packages (обычный, .gz или .xz) загружается по url.
     """
     data = decompress(download(url), url)
-    text = data.decode("utf-8", errors="replace")
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
     entries = find_entries(text, name)
     fields = select_version(entries, name, version)
     return parse_dependencies(join_dependency_fields(fields))
